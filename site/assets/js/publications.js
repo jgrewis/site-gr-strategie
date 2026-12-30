@@ -24,6 +24,9 @@
     noms.forEach((n) => n.form.addEventListener('submit', () => localStorage.setItem(CLE, n.value.trim())));
   } catch { /* stockage indisponible : le prénom se retape */ }
 
+  const ajout = document.querySelector('.pub-ajout form');
+  if (ajout) ajout.addEventListener('submit', () => { ajout.querySelector('.btn-p').textContent = 'Envoi en cours…'; });
+
   const nav = document.querySelector('.pub-semaines');
   const courant = nav && nav.querySelector('[aria-current]');
   if (courant) nav.scrollLeft = courant.offsetLeft - nav.offsetLeft - 16;

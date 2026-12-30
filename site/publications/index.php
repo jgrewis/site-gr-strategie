@@ -22,12 +22,15 @@ const NOM_MAX        = 60;
 const TEXTE_MAX      = 2000;
 const COMMENTAIRES_MAX = 5000;
 const MAX_CORPS      = 32768;
-const VERSION        = '20261230b';
+const SUJET_MAX      = 80;
+const PUBLICATION_MAX = 5000;
+const VERSION        = '20261230c';
 const TYPES = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp',
     'mp4' => 'video/mp4', 'pdf' => 'application/pdf',
 ];
 const RESEAUX = ['instagram' => 'Instagram', 'linkedin' => 'LinkedIn', 'facebook' => 'Facebook'];
+const FORMATS = ['Image', 'Carrousel', 'Reel', 'Illustration', 'Story'];
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
 const MOIS = [1 => 'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 
@@ -59,6 +62,13 @@ function nfc(string $s): string
         return $n === false ? $s : $n;
     }
     return $s;
+}
+
+/** Date du jour, remplaçable dans les tests seulement. */
+function aujourdhui(): string
+{
+    $env = PHP_SAPI === 'cli-server' ? getenv('GR_PUBLICATIONS_AUJOURDHUI') : false;
+    return $env !== false && $env !== '' ? $env : date('Y-m-d');
 }
 
 function dossier_donnees(): string
@@ -138,32 +148,50 @@ function modifier_json(string $fichier, callable $modifier): mixed
 
 // --- Accès -------------------------------------------------------------------
 
-/** config.php rend ['mot_de_passe' => empreinte password_hash, 'secret' => chaîne aléatoire]. */
-function configuration(): array
+/** Un accès = un fichier qui rend ['mot_de_passe' => empreinte password_hash, 'secret' => chaîne aléatoire]. */
+function lire_acces(string $fichier): ?array
 {
-    $f = dossier_donnees() . '/config.php';
-    $c = is_file($f) ? require $f : null;
+    $f = dossier_donnees() . '/' . $fichier;
+    if (!is_file($f)) {
+        return null;
+    }
+    $c = require $f;
     if (!is_array($c) || !is_string($c['mot_de_passe'] ?? null) || strlen((string) ($c['secret'] ?? '')) < 32
         || password_get_info($c['mot_de_passe'])['algo'] === null) {
-        error_log('gr-publications : config.php absent ou invalide');
-        erreur(503, 'Cette page n\'est pas encore configurée.');
+        error_log("gr-publications : $fichier invalide");
+        return null;
     }
     return $c;
 }
 
-/** Signature liée au mot de passe : le changer déconnecte tout le monde. */
-function signature(array $c, string $expire): string
+/** config.php : accès des associés (obligatoire). gestion.php : accès qui permet aussi d'ajouter (facultatif). */
+function configuration(): array
 {
-    return hash_hmac('sha256', 'session|' . $expire, $c['secret'] . $c['mot_de_passe']);
+    $c = lire_acces('config.php');
+    if ($c === null) {
+        error_log('gr-publications : config.php absent ou invalide');
+        erreur(503, 'Cette page n\'est pas encore configurée.');
+    }
+    return $c + ['gestion' => lire_acces('gestion.php')];
 }
 
-function connecte(array $c): bool
+/** Signature liée au mot de passe : le changer déconnecte ceux qui l'utilisaient. */
+function signature(array $acces, string $expire): string
+{
+    return hash_hmac('sha256', 'session|' . $expire, $acces['secret'] . $acces['mot_de_passe']);
+}
+
+/** 'gestion', 'associe' ou null. */
+function role(array $c): ?string
 {
     $v = $_COOKIE[COOKIE] ?? '';
-    if (!is_string($v) || !preg_match('/^(\d{10})\.([0-9a-f]{64})$/', $v, $m)) {
-        return false;
+    if (!is_string($v) || !preg_match('/^(\d{10})\.([0-9a-f]{64})$/', $v, $m) || (int) $m[1] <= time()) {
+        return null;
     }
-    return hash_equals(signature($c, $m[1]), $m[2]) && (int) $m[1] > time();
+    if ($c['gestion'] !== null && hash_equals(signature($c['gestion'], $m[1]), $m[2])) {
+        return 'gestion';
+    }
+    return hash_equals(signature($c, $m[1]), $m[2]) ? 'associe' : null;
 }
 
 function poser_cookie(string $valeur, int $expire): void
@@ -207,7 +235,13 @@ function connexion(array $c): never
         page_connexion('Trop d\'essais. Réessayez dans 15 minutes.');
     }
     $mdp = $_POST['mot_de_passe'] ?? '';
-    if (!is_string($mdp) || strlen($mdp) > 200 || !password_verify($mdp, $c['mot_de_passe'])) {
+    $acces = null;
+    foreach (is_string($mdp) && strlen($mdp) <= 200 ? array_filter([$c, $c['gestion']]) : [] as $a) {
+        if (password_verify($mdp, $a['mot_de_passe'])) {
+            $acces = $a;
+        }
+    }
+    if ($acces === null) {
         http_response_code(403);
         page_connexion('Mot de passe incorrect.');
     }
@@ -216,7 +250,7 @@ function connexion(array $c): never
         return [$d, null];
     });
     $expire = time() + SESSION_DUREE;
-    poser_cookie($expire . '.' . signature($c, (string) $expire), $expire);
+    poser_cookie($expire . '.' . signature($acces, (string) $expire), $expire);
     rediriger(semaine_demandee());
 }
 
@@ -226,10 +260,16 @@ function semaine_demandee(): ?int
     return is_string($s) && preg_match('/^\d{1,3}$/', $s) ? (int) $s : null;
 }
 
-function rediriger(?int $semaine, string $ancre = ''): never
+function adresse(?int $semaine, bool $passees): string
+{
+    $q = array_filter(['semaine' => $semaine, 'passees' => $passees ? 1 : null], static fn ($v) => $v !== null);
+    return '/publications/' . ($q !== [] ? '?' . http_build_query($q) : '');
+}
+
+function rediriger(?int $semaine, string $ancre = '', bool $passees = false): never
 {
     http_response_code(303);
-    header('Location: /publications/' . ($semaine !== null ? '?semaine=' . $semaine : '') . ($ancre !== '' ? '#' . $ancre : ''));
+    header('Location: ' . adresse($semaine, $passees) . ($ancre !== '' ? '#' . $ancre : ''));
     exit;
 }
 
@@ -267,7 +307,7 @@ function lire_calendrier(): array
             }
         }
         $n = (int) $m[1];
-        $semaines[$n] = ['n' => $n, 'dates' => $m[2], 'theme' => $m[3], 'pubs' => $pubs + ($semaines[$n]['pubs'] ?? [])];
+        $semaines[$n] = ['n' => $n, 'dates' => $m[2], 'theme' => $m[3], 'dossier' => $semaines[$n]['dossier'] ?? $ds, 'pubs' => $pubs + ($semaines[$n]['pubs'] ?? [])];
     }
     ksort($semaines);
     return $semaines;
@@ -298,7 +338,7 @@ function lire_publication(string $chemin, string $nom): ?array
     return [
         'id' => trim($id, '-'), 'date' => $b[0], 'reseau' => isset(RESEAUX[$reseau]) ? $reseau : 'autre',
         'reseau_nom' => RESEAUX[$reseau] ?? $b[1], 'format' => $b[2], 'sujet' => $b[3] ?? '',
-        'medias' => $medias, 'texte' => $texte,
+        'medias' => $medias, 'texte' => $texte, 'dossier' => $chemin,
     ];
 }
 
@@ -312,7 +352,7 @@ function date_longue(string $iso): string
 /** Semaine en cours ; à défaut la prochaine, sinon la dernière. */
 function semaine_du_jour(array $semaines): int
 {
-    $limite = date('Y-m-d');
+    $limite = aujourdhui();
     foreach ($semaines as $s) {
         $dates = array_column($s['pubs'], 'date');
         if ($dates !== [] && max($dates) >= $limite) {
@@ -471,10 +511,177 @@ function commenter(array $semaines): never
             if (!$ok) {
                 erreur(507, 'Le nombre maximal de commentaires est atteint.');
             }
-            rediriger($s['n'], $id . '-commentaires');
+            rediriger($s['n'], $id . '-commentaires', $s['pubs'][$id]['date'] < aujourdhui());
         }
     }
     erreur(404, 'Cette publication n\'existe plus.');
+}
+
+// --- Ajout et retrait (accès gestion) ----------------------------------------
+
+function octets_ini(string $cle): int
+{
+    $v = trim((string) ini_get($cle));
+    return (int) $v * match (strtolower(substr($v, -1))) { 'g' => 1 << 30, 'm' => 1 << 20, 'k' => 1 << 10, default => 1 };
+}
+
+/** Taille totale acceptée par le serveur pour un envoi, en Mo (0 = sans limite). */
+function limite_mo(): int
+{
+    $l = array_filter([octets_ini('post_max_size'), octets_ini('upload_max_filesize')]);
+    return $l === [] ? 0 : intdiv(min($l), 1 << 20);
+}
+
+/** Type réel d'après les premiers octets : l'extension seule ne prouve rien. */
+function type_reel(string $fichier): ?string
+{
+    $o = (string) file_get_contents($fichier, false, null, 0, 12);
+    return match (true) {
+        str_starts_with($o, "\xFF\xD8\xFF") => 'jpg',
+        str_starts_with($o, "\x89PNG\r\n\x1A\n") => 'png',
+        str_starts_with($o, 'RIFF') && substr($o, 8, 4) === 'WEBP' => 'webp',
+        substr($o, 4, 4) === 'ftyp' && !in_array(substr($o, 8, 4), ['heic', 'heix', 'mif1', 'avif', 'qt  '], true) => 'mp4',
+        str_starts_with($o, '%PDF-') => 'pdf',
+        default => null,
+    };
+}
+
+function lundi(string $date): DateTimeImmutable
+{
+    return (new DateTimeImmutable($date, new DateTimeZone('UTC')))->modify('monday this week');
+}
+
+/** [numéro, dossier] de la semaine d'une date. Les numéros suivent ceux du calendrier existant. */
+function semaine_de(string $date, array $semaines): array
+{
+    $n = 1;
+    $l = lundi($date);
+    foreach ($semaines as $s) {
+        if ($s['pubs'] !== []) {
+            $n = $s['n'] + intdiv((int) lundi(reset($s['pubs'])['date'])->diff($l)->format('%r%a'), 7);
+            break;
+        }
+    }
+    $d = $l->modify('+6 days');
+    $j = static fn (DateTimeImmutable $x) => $x->format('j') === '1' ? '1er' : $x->format('j');
+    $debut = $j($l) . ($l->format('n') !== $d->format('n') ? ' ' . MOIS[(int) $l->format('n')] : '');
+    return [$n, $semaines[$n]['dossier'] ?? sprintf('Semaine %02d (%s au %s %s)', $n, $debut, $j($d), MOIS[(int) $d->format('n')])];
+}
+
+/** Fichiers reçus, contrôlés : liste de [chemin temporaire, extension], ou un message d'erreur. */
+function fichiers_recus(): array|string
+{
+    $f = $_FILES['fichiers'] ?? null;
+    if (!is_array($f) || !is_array($f['error'])) {
+        return [];
+    }
+    $l = [];
+    foreach ($f['error'] as $i => $err) {
+        if ($err === UPLOAD_ERR_NO_FILE) {
+            continue;
+        }
+        $nom = (string) $f['name'][$i];
+        if ($err === UPLOAD_ERR_INI_SIZE || $err === UPLOAD_ERR_FORM_SIZE) {
+            return "« $nom » est trop lourd.";
+        }
+        if ($err !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'][$i])) {
+            return "« $nom » n'est pas bien arrivé. Réessayez.";
+        }
+        $type = type_reel($f['tmp_name'][$i]);
+        if ($type === null) {
+            return "« $nom » n'est pas accepté. Formats possibles : JPG, PNG, WebP, MP4 et PDF.";
+        }
+        $l[] = [$f['tmp_name'][$i], $type];
+    }
+    return $l;
+}
+
+function ajouter(array $semaines): never
+{
+    $v = [];
+    foreach (['date', 'reseau', 'format', 'sujet', 'texte'] as $k) {
+        $v[$k] = champ($k);
+    }
+    $v['sujet'] = trim((string) preg_replace('/[\s_\/\\\\:*?"<>|]+/u', ' ', $v['sujet']), ' .');
+    $date = preg_match('/^(20\d\d)-(\d\d)-(\d\d)$/', $v['date'], $d) && checkdate((int) $d[2], (int) $d[3], (int) $d[1]);
+    $fichiers = fichiers_recus();
+    [$n, $dossier] = $date ? semaine_de($v['date'], $semaines) : [0, ''];
+    $reseau = RESEAUX[$v['reseau']] ?? '';
+    $id = strtolower("$v[date]-$reseau-$v[format]");
+    $erreur = match (true) {
+        !$date => 'Indiquez une date valide.',
+        $n < 1 || $n > 999 => 'Cette date est hors du calendrier.',
+        $reseau === '' || !in_array($v['format'], FORMATS, true) => 'Choisissez un réseau et un format.',
+        $v['sujet'] === '' || mb_strlen($v['sujet']) > SUJET_MAX => 'Indiquez un sujet de ' . SUJET_MAX . ' caractères au plus.',
+        mb_strlen($v['texte']) > PUBLICATION_MAX => 'Le texte dépasse ' . PUBLICATION_MAX . ' caractères.',
+        isset($semaines[$n]['pubs'][$id]) => "Une publication $reseau, $v[format] existe déjà à cette date. Retirez-la d'abord, ou changez le format.",
+        is_string($fichiers) => $fichiers,
+        $v['texte'] === '' && $fichiers === [] => 'Ajoutez un texte ou au moins un fichier.',
+        default => null,
+    };
+    if ($erreur !== null) {
+        http_response_code(422);
+        page_ajout($v, $erreur . ($_FILES !== [] && $fichiers !== [] ? ' Pensez à choisir à nouveau vos fichiers.' : ''));
+    }
+    $nom = "$v[date]_{$reseau}_$v[format]_$v[sujet]";
+    $semaine = dossier_donnees() . '/calendrier/' . $dossier;
+    // Préparée dans un dossier caché puis renommée : une publication à moitié envoyée n'apparaît jamais.
+    $tmp = $semaine . '/.envoi-' . bin2hex(random_bytes(6));
+    $ok = @mkdir($tmp, 0705, true);
+    foreach ($fichiers as $i => [$source, $ext]) {
+        $ok = $ok && move_uploaded_file($source, "$tmp/{$nom}_" . ($i + 1) . ".$ext") && chmod("$tmp/{$nom}_" . ($i + 1) . ".$ext", 0604);
+    }
+    $t = new DateTimeImmutable($v['date']);
+    $entete = JOURS[(int) $t->format('w')] . ' ' . $t->format('j') . ' ' . MOIS[(int) $t->format('n')] . ", $reseau, $v[format]\nSujet : $v[sujet]\n\n";
+    if (!$ok || file_put_contents("$tmp/$nom.txt", $entete . $v['texte'] . "\n") === false || !@rename($tmp, "$semaine/$nom")) {
+        error_log('gr-publications : ajout impossible');
+        array_map('unlink', glob("$tmp/*") ?: []);
+        @rmdir($tmp);
+        http_response_code(500);
+        page_ajout($v, 'Enregistrement impossible pour le moment. Rien n\'a été ajouté.');
+    }
+    rediriger($n, $id, $v['date'] < aujourdhui());
+}
+
+/** Retire une publication : elle part dans corbeille/, rien n'est effacé, et ses commentaires sont conservés. */
+function retirer(array $semaines): never
+{
+    $id = champ('publication');
+    foreach ($semaines as $s) {
+        if (isset($s['pubs'][$id])) {
+            $c = dossier_donnees() . '/corbeille';
+            $source = $s['pubs'][$id]['dossier'];
+            if ((!is_dir($c) && !@mkdir($c, 0705)) || !@rename($source, $c . '/' . date('Ymd-His') . '_' . basename($source))) {
+                error_log('gr-publications : retrait impossible');
+                erreur(500, 'Retrait impossible pour le moment.');
+            }
+            rediriger(count($s['pubs']) > 1 ? $s['n'] : null, '', isset($_POST['passees']));
+        }
+    }
+    erreur(404, 'Cette publication n\'existe plus.');
+}
+
+function page_ajout(array $v = [], string $erreur = ''): never
+{
+    $options = static function (array $l, string $choix): string {
+        $h = '<option value="">Choisir</option>';
+        foreach ($l as $k => $x) {
+            $h .= '<option value="' . e((string) $k) . '"' . ((string) $k === $choix ? ' selected' : '') . '>' . e($x) . '</option>';
+        }
+        return $h;
+    };
+    $mo = limite_mo();
+    page('Ajouter une publication', '<section class="pub-ajout"><div class="w"><form class="card-solid form-card" method="post" action="/publications/?ajouter" enctype="multipart/form-data">'
+        . '<h1>Ajouter une publication</h1>'
+        . ($erreur !== '' ? '<p class="field-err" role="alert">' . e($erreur) . '</p>' : '')
+        . '<div class="pub-champs"><div class="field"><label for="date">Date</label><input class="ctl" id="date" name="date" type="date" required value="' . e($v['date'] ?? '') . '"></div>'
+        . '<div class="field"><label for="reseau">Réseau</label><select class="ctl" id="reseau" name="reseau" required>' . $options(RESEAUX, $v['reseau'] ?? '') . '</select></div>'
+        . '<div class="field"><label for="format">Format</label><select class="ctl" id="format" name="format" required>' . $options(array_combine(FORMATS, FORMATS), $v['format'] ?? '') . '</select></div></div>'
+        . '<div class="field"><label for="sujet">Sujet</label><input class="ctl" id="sujet" name="sujet" maxlength="' . SUJET_MAX . '" required value="' . e($v['sujet'] ?? '') . '"></div>'
+        . '<div class="field"><label for="texte">Texte de la publication</label><textarea class="ctl" id="texte" name="texte" rows="9" maxlength="' . PUBLICATION_MAX . '">' . e($v['texte'] ?? '') . '</textarea></div>'
+        . '<div class="field"><label for="fichiers">Images, vidéo ou PDF</label><input class="ctl" id="fichiers" name="fichiers[]" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.mp4,.pdf" aria-describedby="fichiers-aide">'
+        . '<p class="muted" id="fichiers-aide">JPG, PNG, WebP, MP4 ou PDF' . ($mo > 0 ? ', ' . $mo . ' Mo au total' : '') . '. Pour un carrousel, choisissez toutes les images en une fois.</p></div>'
+        . '<div class="actions"><button class="btn btn-p" name="action" value="ajouter">Ajouter la publication</button><a class="btn btn-s" href="/publications/">Annuler</a></div></form></div></section>', true);
 }
 
 // --- Affichage ---------------------------------------------------------------
@@ -542,7 +749,7 @@ function html_medias(array $p): string
     return '<div class="pub-medias' . ($n > 1 ? ' plusieurs" tabindex="0" role="group" aria-label="Images du carrousel' : '') . '">' . $visuels . '</div>' . $liens;
 }
 
-function html_publication(array $p, array $commentaires, int $semaine): string
+function html_publication(array $p, array $commentaires, int $semaine, bool $gestion): string
 {
     $id = $p['id'];
     $liste = '';
@@ -566,14 +773,22 @@ function html_publication(array $p, array $commentaires, int $semaine): string
         . '<input type="hidden" name="semaine" value="' . $semaine . '">'
         . '<div class="field"><label for="' . $id . '-n">Votre prénom</label><input class="ctl nom" id="' . $id . '-n" name="nom" autocomplete="given-name" maxlength="' . NOM_MAX . '" required></div>'
         . '<div class="field"><label for="' . $id . '-c">Votre commentaire</label><textarea class="ctl" id="' . $id . '-c" name="commentaire" rows="3" maxlength="' . TEXTE_MAX . '" required></textarea></div>'
-        . '<button class="btn btn-p" name="action" value="commenter">Envoyer le commentaire</button></form></section></article>';
+        . '<button class="btn btn-p" name="action" value="commenter">Envoyer le commentaire</button></form></section>'
+        . ($gestion ? '<details class="pub-retrait"><summary>Retirer cette publication</summary><form method="post" action="/publications/">'
+            . '<input type="hidden" name="publication" value="' . $id . '">' . ($p['date'] < aujourdhui() ? '<input type="hidden" name="passees" value="1">' : '')
+            . '<p>Elle disparaîtra de la page pour tout le monde. Ses fichiers restent sur le serveur.</p>'
+            . '<button class="btn btn-s" name="action" value="retirer">Confirmer le retrait</button></form></details>' : '') . '</article>';
 }
 
-function page_semaine(array $semaines): never
+function page_semaine(array $semaines, bool $gestion): never
 {
-    if ($semaines === []) {
-        page('Publications', '<section class="pub-acces"><div class="w"><h1>Aucune publication pour le moment</h1></div></section>', true);
+    $ajout = $gestion ? '<a class="btn btn-p" href="/publications/?ajouter">Ajouter une publication</a>' : '';
+    if (array_filter(array_column($semaines, 'pubs')) === []) {
+        page('Publications', '<section class="pub-acces"><div class="w"><h1>Aucune publication pour le moment</h1><p>' . $ajout . '</p></div></section>', true);
     }
+    $passees = isset($_GET['passees']);
+    $jour = aujourdhui();
+    $a_venir = static fn (array $s) => array_filter($s['pubs'], static fn ($p) => $p['date'] >= $jour);
     $n = semaine_demandee() ?? semaine_du_jour($semaines);
     if (!isset($semaines[$n])) {
         erreur(404, 'Cette semaine n\'existe pas.');
@@ -585,17 +800,27 @@ function page_semaine(array $semaines): never
     }
     $onglets = '';
     foreach ($semaines as $x) {
+        if (!$passees && $x['n'] !== $n && $a_venir($x) === []) {
+            continue;
+        }
         $nb = array_sum(array_map(static fn ($id) => count($par_pub[$id] ?? []), array_keys($x['pubs'])));
-        $onglets .= '<a href="/publications/?semaine=' . $x['n'] . '"' . ($x['n'] === $n ? ' aria-current="page"' : '') . '><b>Semaine ' . $x['n'] . '</b><small>'
+        $onglets .= '<a href="' . e(adresse($x['n'], $passees)) . '"' . ($x['n'] === $n ? ' aria-current="page"' : '') . '><b>Semaine ' . $x['n'] . '</b><small>'
             . e($x['dates']) . '</small>' . ($nb > 0 ? '<small class="nb">' . $nb . ' commentaire' . ($nb > 1 ? 's' : '') . '</small>' : '') . '</a>';
     }
-    $compte = array_count_values(array_column($s['pubs'], 'reseau_nom'));
+    $pubs = $passees ? $s['pubs'] : $a_venir($s);
+    $total_passees = array_sum(array_map(static fn ($x) => count($x['pubs']) - count($a_venir($x)), $semaines));
+    $compte = array_count_values(array_column($pubs, 'reseau_nom'));
     $resume = implode(', ', array_map(static fn ($r, $q) => "$q $r", array_keys($compte), $compte));
-    $h = '<section class="pub-page"><div class="w"><h1>Semaine ' . $n . ($s['theme'] !== '' ? ' : ' . e($s['theme']) : '') . '</h1>'
-        . '<p class="muted">' . e($s['dates']) . '. ' . e($resume) . '. Propositions à valider.</p>'
-        . '<nav class="pub-semaines" aria-label="Semaines">' . $onglets . '</nav>';
-    foreach ($s['pubs'] as $p) {
-        $h .= html_publication($p, $par_pub[$p['id']] ?? [], $n);
+    $bascule = $total_passees === 0 ? '' : '<p class="pub-bascule"><a class="link" href="' . e(adresse($n, !$passees)) . '">'
+        . ($passees ? 'Masquer les publications passées' : 'Afficher les publications passées (' . $total_passees . ')') . '</a></p>';
+    $h = '<section class="pub-page"><div class="w"><div class="pub-titre"><h1>Semaine ' . $n . ($s['theme'] !== '' ? ' : ' . e($s['theme']) : '') . '</h1>' . $ajout . '</div>'
+        . '<p class="muted">' . e($s['dates']) . '. ' . ($resume !== '' ? e($resume) . '. ' : '') . 'Propositions à valider.</p>'
+        . '<nav class="pub-semaines" aria-label="Semaines">' . $onglets . '</nav>' . $bascule;
+    foreach ($pubs as $p) {
+        $h .= html_publication($p, $par_pub[$p['id']] ?? [], $n, $gestion);
+    }
+    if ($pubs === []) {
+        $h .= '<p class="card-solid pub-vide">Toutes les publications de cette semaine sont passées.</p>';
     }
     page('Publications, semaine ' . $n, $h . '</div></section>', true);
 }
@@ -605,8 +830,13 @@ function page_semaine(array $semaines): never
 $methode = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 $config = configuration();
 if ($methode === 'POST') {
-    if (!origine_valide() || (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_CORPS || $_FILES !== []) {
+    $gestion = role($config) === 'gestion';
+    if (!origine_valide() || (!$gestion && ((int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > MAX_CORPS || $_FILES !== []))) {
         erreur(400, 'Demande refusée.');
+    }
+    if ($_POST === [] && (int) ($_SERVER['CONTENT_LENGTH'] ?? 0) > 0) { // PHP vide tout au-delà de post_max_size
+        http_response_code(413);
+        page_ajout([], 'Envoi trop lourd : ' . limite_mo() . ' Mo au plus en une fois.');
     }
     $action = $_POST['action'] ?? '';
     if ($action === 'connexion') {
@@ -616,21 +846,34 @@ if ($methode === 'POST') {
         poser_cookie('', 1);
         rediriger(null);
     }
-    if (!connecte($config)) {
+    if (role($config) === null) {
         http_response_code(403);
         page_connexion('Votre session a expiré. Reconnectez-vous, puis renvoyez votre commentaire.');
     }
-    $action === 'commenter' ? commenter(lire_calendrier()) : erreur(400, 'Demande refusée.');
+    if ($action === 'commenter') {
+        commenter(lire_calendrier());
+    }
+    if ($gestion && $action === 'ajouter') {
+        ajouter(lire_calendrier());
+    }
+    if ($gestion && $action === 'retirer') {
+        retirer(lire_calendrier());
+    }
+    erreur($action === 'ajouter' || $action === 'retirer' ? 403 : 400, 'Demande refusée.');
 }
 if ($methode !== 'GET' && $methode !== 'HEAD') {
     header('Allow: GET, HEAD, POST');
     erreur(405, 'Méthode non autorisée.');
 }
-if (!connecte($config)) {
+$role = role($config);
+if ($role === null) {
     http_response_code(isset($_GET['media']) || isset($_GET['archive']) ? 403 : 200);
     page_connexion();
 }
 if (isset($_GET['archive'])) {
     envoyer_archive(lire_calendrier());
 }
-isset($_GET['media']) ? envoyer_media(lire_calendrier()) : page_semaine(lire_calendrier());
+if (isset($_GET['ajouter'])) {
+    $role === 'gestion' ? page_ajout() : erreur(403, 'L\'ajout demande le mot de passe de gestion.');
+}
+isset($_GET['media']) ? envoyer_media(lire_calendrier()) : page_semaine(lire_calendrier(), $role === 'gestion');
