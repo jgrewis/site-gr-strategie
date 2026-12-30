@@ -31,7 +31,7 @@ jobs:
         run: |
           BASE="/${GITHUB_REPOSITORY#*/}"
           cp -r site _pages
-          rm -rf _pages/api _pages/.htaccess
+          rm -rf _pages/api _pages/publications _pages/.htaccess
           find _pages -name '*.html' -exec sed -i -E \
             -e "s#(href|src|action|content)=\"/([^/\"])#\1=\"${BASE}/\2#g" \
             -e "s#(href|src)=\"/\"#\1=\"${BASE}/\"#g" {} +
