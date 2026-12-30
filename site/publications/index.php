@@ -24,11 +24,13 @@ const COMMENTAIRES_MAX = 5000;
 const MAX_CORPS      = 32768;
 const SUJET_MAX      = 80;
 const PUBLICATION_MAX = 5000;
-const VERSION        = '20261230c';
+const VERSION        = '20261230d';
 const TYPES = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp',
     'mp4' => 'video/mp4', 'pdf' => 'application/pdf',
+    'srt' => 'application/x-subrip',
 ];
+const DOCUMENTS = ['pdf' => 'le PDF', 'srt' => 'les sous-titres']; // téléchargeables, jamais affichés
 const RESEAUX = ['instagram' => 'Instagram', 'linkedin' => 'LinkedIn', 'facebook' => 'Facebook'];
 const FORMATS = ['Image', 'Carrousel', 'Reel', 'Illustration', 'Story'];
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -400,7 +402,7 @@ function envoyer_media(array $semaines): never
     }
     header('Content-Type: ' . TYPES[$m['ext']]);
     header('Content-Length: ' . ($fin - $debut + 1));
-    if ($m['ext'] === 'pdf' || isset($_GET['telecharger'])) {
+    if (isset(DOCUMENTS[$m['ext']]) || isset($_GET['telecharger'])) {
         header('Content-Disposition: attachment; filename="' . nom_fichier($s['pubs'][$id], (int) $n) . '"');
     }
     while (ob_get_level() > 0) {
@@ -546,6 +548,16 @@ function type_reel(string $fichier): ?string
     };
 }
 
+/** Les sous-titres n'ont pas de signature : extension, texte UTF-8 et minutage exigés. */
+function sous_titres(string $nom, string $fichier): ?string
+{
+    if (strtolower(pathinfo($nom, PATHINFO_EXTENSION)) !== 'srt' || (int) filesize($fichier) > 1 << 20) {
+        return null;
+    }
+    $t = (string) file_get_contents($fichier);
+    return mb_check_encoding($t, 'UTF-8') && !str_contains($t, "\0") && preg_match('/^\d\d:\d\d:\d\d,\d{3} --> /m', $t) ? 'srt' : null;
+}
+
 function lundi(string $date): DateTimeImmutable
 {
     return (new DateTimeImmutable($date, new DateTimeZone('UTC')))->modify('monday this week');
@@ -587,9 +599,9 @@ function fichiers_recus(): array|string
         if ($err !== UPLOAD_ERR_OK || !is_uploaded_file($f['tmp_name'][$i])) {
             return "« $nom » n'est pas bien arrivé. Réessayez.";
         }
-        $type = type_reel($f['tmp_name'][$i]);
+        $type = type_reel($f['tmp_name'][$i]) ?? sous_titres($nom, $f['tmp_name'][$i]);
         if ($type === null) {
-            return "« $nom » n'est pas accepté. Formats possibles : JPG, PNG, WebP, MP4 et PDF.";
+            return "« $nom » n'est pas accepté. Formats possibles : JPG, PNG, WebP, MP4, PDF et SRT.";
         }
         $l[] = [$f['tmp_name'][$i], $type];
     }
@@ -679,8 +691,8 @@ function page_ajout(array $v = [], string $erreur = ''): never
         . '<div class="field"><label for="format">Format</label><select class="ctl" id="format" name="format" required>' . $options(array_combine(FORMATS, FORMATS), $v['format'] ?? '') . '</select></div></div>'
         . '<div class="field"><label for="sujet">Sujet</label><input class="ctl" id="sujet" name="sujet" maxlength="' . SUJET_MAX . '" required value="' . e($v['sujet'] ?? '') . '"></div>'
         . '<div class="field"><label for="texte">Texte de la publication</label><textarea class="ctl" id="texte" name="texte" rows="9" maxlength="' . PUBLICATION_MAX . '">' . e($v['texte'] ?? '') . '</textarea></div>'
-        . '<div class="field"><label for="fichiers">Images, vidéo ou PDF</label><input class="ctl" id="fichiers" name="fichiers[]" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.mp4,.pdf" aria-describedby="fichiers-aide">'
-        . '<p class="muted" id="fichiers-aide">JPG, PNG, WebP, MP4 ou PDF' . ($mo > 0 ? ', ' . $mo . ' Mo au total' : '') . '. Pour un carrousel, choisissez toutes les images en une fois.</p></div>'
+        . '<div class="field"><label for="fichiers">Images, vidéo ou PDF</label><input class="ctl" id="fichiers" name="fichiers[]" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.mp4,.pdf,.srt" aria-describedby="fichiers-aide">'
+        . '<p class="muted" id="fichiers-aide">JPG, PNG, WebP, MP4, PDF ou SRT (sous-titres)' . ($mo > 0 ? ', ' . $mo . ' Mo au total' : '') . '. Pour un carrousel, choisissez toutes les images en une fois.</p></div>'
         . '<div class="actions"><button class="btn btn-p" name="action" value="ajouter">Ajouter la publication</button><a class="btn btn-s" href="/publications/">Annuler</a></div></form></div></section>', true);
 }
 
@@ -724,11 +736,11 @@ function html_medias(array $p): string
 {
     $visuels = $liens = '';
     $n = 0;
-    $total = count(array_filter($p['medias'], static fn ($m) => $m['ext'] !== 'pdf'));
+    $total = count(array_filter($p['medias'], static fn ($m) => !isset(DOCUMENTS[$m['ext']])));
     foreach ($p['medias'] as $i => $m) {
         $url = e('/publications/?media=' . rawurlencode($p['id']) . '&n=' . $i . '&v=' . $m['v']);
-        if ($m['ext'] === 'pdf') {
-            $libelle = 'le PDF';
+        if (isset(DOCUMENTS[$m['ext']])) {
+            $libelle = DOCUMENTS[$m['ext']];
         } else {
             $n++;
             $video = $m['ext'] === 'mp4';
@@ -740,7 +752,7 @@ function html_medias(array $p): string
         $liens .= '<li><a class="link" href="' . $url . '&amp;telecharger=1" download>Télécharger ' . e($libelle) . '</a></li>';
     }
     if (count($p['medias']) > 1 && class_exists('ZipArchive')) {
-        $liens = '<li><a class="link" href="' . e('/publications/?archive=' . rawurlencode($p['id'])) . '" download>Tout télécharger (images et texte)</a></li>' . $liens;
+        $liens = '<li><a class="link" href="' . e('/publications/?archive=' . rawurlencode($p['id'])) . '" download>Tout télécharger (avec le texte)</a></li>' . $liens;
     }
     $liens = $liens !== '' ? '<ul class="pub-fichiers">' . $liens . '</ul>' : '';
     if ($visuels === '') {

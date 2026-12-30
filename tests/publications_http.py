@@ -32,7 +32,7 @@ def pub(sem, nom, fichiers, texte=None):
         (p / "texte.txt").write_text(texte)
 
 
-pub(sem1, "2027-03-01_Instagram_Reel_Vidéo", {"a.mp4": VIDEO}, "Lundi 1 mars, Instagram, Reel\nSujet : Vidéo\n\nBonjour <script>alert(1)</script>\n\n#a\n")
+pub(sem1, "2027-03-01_Instagram_Reel_Vidéo", {"a.mp4": VIDEO, "a.srt": b"1\n00:00:00,000 --> 00:00:01,000\nBonjour\n"}, "Lundi 1 mars, Instagram, Reel\nSujet : Vidéo\n\nBonjour <script>alert(1)</script>\n\n#a\n")
 pub(sem1, "2027-03-02_LinkedIn_Carrousel_Pages", {f"x_{i}.jpg": b"img%d" % i for i in (1, 2, 10)} | {"x.pdf": b"%PDF", ".DS_Store": b"z"}, "Sans en-tête")
 pub(sem2, "2027-03-08_Facebook_Image_" + unicodedata.normalize("NFD", "Été"), {})
 r = subprocess.run(["php", str(RACINE / "outils/mot-de-passe-publications.php")], input=MDP + "\n", capture_output=True, text=True)
@@ -101,6 +101,8 @@ try:
     ok("jamais en cache partagé", r[1]["cache-control"] == "private, no-store")
     ok("texte échappé, en-tête du fichier retiré", "&lt;script&gt;alert" in t and "<script>alert" not in t and "Sujet :" not in t)
     ok("carrousel dans l'ordre 1, 2, 10", [req(f"/publications/?media=2027-03-02-linkedin-carrousel&n={n}", cookie=ck)[2] for n in (1, 2, 3)] == [b"img1", b"img2", b"img10"])
+    r = req("/publications/?media=2027-03-01-instagram-reel&n=1", cookie=ck)
+    ok("sous-titres téléchargeables, jamais affichés comme visuel", "Télécharger les sous-titres" in t and t.count("<video") == 1 and "Télécharger la vidéo<" in t and r[1].get("content-disposition", "").endswith('reel.srt"'), r[:2])
     ok("PDF proposé en téléchargement", "Télécharger le PDF" in t)
     t2 = txt(req("/publications/?semaine=2", cookie=ck))
     ok("accents d'un Mac et visuel manquant", "Visuel en création" in t2 and "Semaine 2 : " in t2)
@@ -183,7 +185,7 @@ try:
     ok("images dans l'ordre d'envoi", req("/publications/?media=2027-03-31-facebook-carrousel&n=1", cookie=ck)[2] == JPG + b"2")
     ok("doublon refusé", req(post=neuf, cookie=g)[0] == 422)
     autre = neuf | {"date": "2027-03-10"}
-    ok("faux fichiers refusés", all(req(post=autre, cookie=g, fichiers=[(n, o)])[0] == 422 for n, o in (("a.jpg", b"<?php echo 1;"), ("a.php", b"<?php"), ("a.svg", b"<svg/>"), ("a.jpg", b"\0\0\0\x18ftypheic"))))
+    ok("faux fichiers refusés", all(req(post=autre, cookie=g, fichiers=[(n, o)])[0] == 422 for n, o in (("a.srt", b"<?php echo 1;"), ("a.jpg", b"<?php echo 1;"), ("a.php", b"<?php"), ("a.svg", b"<svg/>"), ("a.jpg", b"\0\0\0\x18ftypheic"))))
     ok("dates et champs invalides refusés", all(req(post=autre | x, cookie=g)[0] == 422 for x in ({"date": "2027-02-30"}, {"date": "2026-01-01"}, {"date": "../.."}, {"reseau": "x"}, {"format": "../x"}, {"sujet": "/ ?"}, {"texte": ""})))
     ok("rien d'à moitié ajouté", "2027-03-10" not in " ".join(str(x) for x in (d / "calendrier").rglob("*")) and not list((d / "calendrier").rglob(".envoi-*")))
     ok("saisie conservée après une erreur", "Bonjour" in txt(req(post=autre | {"reseau": ""}, cookie=g)))
