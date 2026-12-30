@@ -144,17 +144,22 @@ try:
     (son / "01 1. Claire <b>.mp3").write_bytes(b"ID3son1")
     (son / "01 1. Claire <b>.txt").write_text("Posée <i>")
     (son / "02 Film.mp4").write_bytes(VIDEO)
+    (son / "03 Dessin.jpg").write_bytes(b"img")
     (son / "secret.php").write_text("<?php")
+    (d / "sons" / "02 Zoo").mkdir()
+    (d / "sons" / "02 Zoo" / "01 Z.mp3").write_bytes(b"ID3z")
+    ok("à choisir : « 02 » avant « 2 »", re.findall(r'-t">([^<]+)</h2>', txt(req("/publications/?semaine=0", cookie=ck))) == ["Zoo", "Voix d&#039;été"])
+    shutil.rmtree(d / "sons" / "02 Zoo")
     r = req("/publications/?semaine=0", cookie=ck)
     t = txt(r)
     ids = re.findall(r'<article class="pub" id="([^"]+)"', t)
-    ok("sons : titres et précisions échappés, lecteurs", r[0] == 200 and len(ids) == 1 and "1. Claire &lt;b&gt;" in t and "Posée &lt;i&gt;" in t and t.count("<audio") == 1 and t.count("<video") == 1 and "secret" not in t, t[-1500:])
+    ok("sons : titres et précisions échappés, lecteurs", r[0] == 200 and len(ids) == 1 and "1. Claire &lt;b&gt;" in t and "Posée &lt;i&gt;" in t and t.count("<audio") == 1 and t.count("<video") == 1 and t.count('alt="Dessin"') == 1 and "secret" not in t, t[-1500:])
     us = f"/publications/?media={ids[0]}&n=0"
     r = req(us, cookie=ck, Range="bytes=0-2")
     ok("sons : lecture partielle, refusée sans connexion", r[0] == 206 and r[2] == b"ID3" and r[1]["content-type"] == "audio/mpeg" and req(us)[0] == 403)
     r = req(post=com | {"publication": ids[0], "commentaire": "la 1"}, cookie=ck)
     ok("sons : commentaire enregistré, retour aux sons", r[0] == 303 and "?semaine=0#sons-" in r[1]["location"] and "la 1" in txt(req("/publications/?semaine=0", cookie=ck)), r[:2])
-    ok("sons : la page s'ouvre toujours sur la semaine en cours", "<h1>Semaine 1" in txt(req(cookie=ck)) and "Sons à choisir" in txt(req(cookie=ck)))
+    ok("sons : la page s'ouvre toujours sur la semaine en cours", "<h1>Semaine 1" in txt(req(cookie=ck)) and "À choisir" in txt(req(cookie=ck)))
 
     def jour(j):
         global srv
