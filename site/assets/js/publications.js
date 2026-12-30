@@ -1,0 +1,30 @@
+/* Page privée /publications/ : copie du texte et prénom retenu. La page fonctionne sans ce script. */
+(() => {
+  'use strict';
+  document.querySelectorAll('.copier').forEach((b) => {
+    b.hidden = false;
+    b.addEventListener('click', async () => {
+      const texte = b.previousElementSibling;
+      try {
+        await navigator.clipboard.writeText(texte.textContent);
+        b.textContent = 'Copié';
+      } catch {
+        getSelection().selectAllChildren(texte);
+        b.textContent = 'Texte sélectionné';
+      }
+      setTimeout(() => { b.textContent = 'Copier le texte'; }, 1800);
+    });
+  });
+
+  const CLE = 'gr-publications-prenom';
+  const noms = document.querySelectorAll('.nom');
+  try {
+    const connu = localStorage.getItem(CLE);
+    if (connu) noms.forEach((n) => { n.value = connu; });
+    noms.forEach((n) => n.form.addEventListener('submit', () => localStorage.setItem(CLE, n.value.trim())));
+  } catch { /* stockage indisponible : le prénom se retape */ }
+
+  const nav = document.querySelector('.pub-semaines');
+  const courant = nav && nav.querySelector('[aria-current]');
+  if (courant) nav.scrollLeft = courant.offsetLeft - nav.offsetLeft - 16;
+})();
