@@ -33,6 +33,17 @@ const MOIS = [1 => 'janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juill
 
 date_default_timezone_set('Europe/Paris');
 
+// Envoyés ici et non dans le .htaccess : chez IONOS, mod_headers ne s'applique pas aux réponses de PHP.
+header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'" . (PHP_SAPI === 'cli-server' ? '' : '; upgrade-insecure-requests'));
+header('X-Content-Type-Options: nosniff');
+header('X-Frame-Options: DENY');
+header('Referrer-Policy: same-origin');
+header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
+header('Strict-Transport-Security: max-age=31536000');
+header('Cross-Origin-Opener-Policy: same-origin');
+header('X-Robots-Tag: noindex, nofollow, noarchive');
+header_remove('X-Powered-By');
+
 // --- Outils ------------------------------------------------------------------
 
 function e(string $s): string

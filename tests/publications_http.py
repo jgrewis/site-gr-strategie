@@ -76,6 +76,8 @@ try:
 
     r = req()
     ok("non connecté : formulaire, aucun contenu", r[0] == 200 and "mot_de_passe" in txt(r) and "Semaine" not in txt(r))
+    ok("en-têtes de sécurité envoyés par PHP", "frame-ancestors 'none'" in r[1].get("content-security-policy", "") and "media-src 'self'" in r[1]["content-security-policy"]
+       and r[1].get("x-frame-options") == "DENY" and "noindex" in r[1].get("x-robots-tag", "") and r[1].get("x-content-type-options") == "nosniff", r[1])
     ok("non connecté : média refusé", (lambda r: r[0] == 403 and VIDEO[:50] not in r[2])(req("/publications/?media=2027-03-01-instagram-reel&n=0")))
     ok("cookie forgé refusé", "mot_de_passe" in txt(req(cookie="gr_publications=9999999999." + "a" * 64)))
     ok("non connecté : commentaire refusé", req(post={"action": "commenter", "publication": "2027-03-01-instagram-reel", "nom": "X", "commentaire": "Y"})[0] == 403 and not (d / "commentaires.json").exists())

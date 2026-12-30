@@ -10,8 +10,14 @@ DirectoryIndex index.php
     </FilesMatch>
 </IfModule>
 
+# Les en-têtes de sécurité sont envoyés par index.php. Ceux du .htaccess racine sont retirés ici
+# pour ne pas s'y ajouter : sa CSP bloquerait les vidéos.
 <IfModule mod_headers.c>
-    # Comme la CSP du site, avec en plus la lecture des vidéos (media-src).
-    Header always set Content-Security-Policy "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
-    Header always set X-Robots-Tag "noindex, nofollow, noarchive"
+    Header always unset Content-Security-Policy
+    Header always unset X-Content-Type-Options
+    Header always unset X-Frame-Options
+    Header always unset Referrer-Policy
+    Header always unset Permissions-Policy
+    Header always unset Strict-Transport-Security
+    Header always unset Cross-Origin-Opener-Policy
 </IfModule>
