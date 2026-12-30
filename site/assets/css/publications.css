@@ -70,3 +70,11 @@ section.pub-ajout{padding:40px 0 80px}
 .pub-ajout .actions{margin-top:28px}
 .pub-ajout input[type=file]{padding:9px 14px}
 @media (min-width:700px){.pub-champs{display:grid;grid-template-columns:repeat(3,1fr);gap:16px}}
+
+.pub-sons{list-style:none;margin:0;padding:0}
+.pub-sons li{display:grid;gap:10px 28px;align-items:center;padding:16px 0;border-top:1px solid var(--gr-line)}
+.pub-sons h3{font-size:1.125rem}
+.pub-sons p{margin:4px 0 0;max-width:60ch}
+.pub-sons audio,.pub-sons video{display:block;width:100%;max-width:360px}
+.pub-sons video{aspect-ratio:1;border:1px solid var(--gr-line);border-radius:var(--gr-r-sm);background:var(--gr-white)}
+@media (min-width:700px){.pub-sons li{grid-template-columns:1fr 360px}}

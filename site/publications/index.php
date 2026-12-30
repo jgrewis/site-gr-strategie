@@ -24,12 +24,13 @@ const COMMENTAIRES_MAX = 5000;
 const MAX_CORPS      = 32768;
 const SUJET_MAX      = 80;
 const PUBLICATION_MAX = 5000;
-const VERSION        = '20261230d';
+const VERSION        = '20261230e';
 const TYPES = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp',
     'mp4' => 'video/mp4', 'pdf' => 'application/pdf',
-    'srt' => 'application/x-subrip',
+    'srt' => 'application/x-subrip', 'mp3' => 'audio/mpeg',
 ];
+const SONS           = 0; // place des sons à départager dans la liste des semaines
 const DOCUMENTS = ['pdf' => 'le PDF', 'srt' => 'les sous-titres']; // téléchargeables, jamais affichés
 const RESEAUX = ['instagram' => 'Instagram', 'linkedin' => 'LinkedIn', 'facebook' => 'Facebook'];
 const FORMATS = ['Image', 'Carrousel', 'Reel', 'Illustration', 'Story'];
@@ -326,7 +327,7 @@ function lire_publication(string $chemin, string $nom): ?array
     $texte = '';
     foreach (sous_elements($chemin) as $f) {
         $ext = strtolower(pathinfo($f, PATHINFO_EXTENSION));
-        if (isset(TYPES[$ext]) && is_file("$chemin/$f")) {
+        if ($ext !== 'mp3' && isset(TYPES[$ext]) && is_file("$chemin/$f")) {
             $medias[] = ['chemin' => "$chemin/$f", 'ext' => $ext, 'v' => (string) filemtime("$chemin/$f")];
         } elseif (in_array($ext, ['txt', 'md'], true) && $texte === '') {
             $texte = (string) file_get_contents("$chemin/$f");
@@ -344,6 +345,42 @@ function lire_publication(string $chemin, string $nom): ?array
     ];
 }
 
+/**
+ * Sons à départager : sons/1 Titre du groupe/{01 Titre.mp3 ou .mp4, 01 Titre.txt (précision), texte.txt (présentation)}.
+ * Chaque groupe se lit comme une publication sans date : médias, archive et commentaires suivent le même chemin.
+ */
+function lire_sons(): array
+{
+    $base = dossier_donnees() . '/sons';
+    $groupes = [];
+    foreach (sous_elements($base) as $d) {
+        $lire = static fn (string $f) => is_file($f) ? trim((string) file_get_contents($f)) : '';
+        $titre = (string) preg_replace('/^\d+\s+/', '', nfc($d));
+        $medias = [];
+        foreach (sous_elements("$base/$d") as $f) {
+            $ext = strtolower(pathinfo($f, PATHINFO_EXTENSION));
+            if (in_array($ext, ['mp3', 'mp4'], true)) {
+                $nom = pathinfo($f, PATHINFO_FILENAME);
+                $medias[] = ['chemin' => "$base/$d/$f", 'ext' => $ext, 'v' => (string) filemtime("$base/$d/$f"),
+                    'titre' => (string) preg_replace('/^\d+\s+/', '', nfc($nom)), 'note' => $lire("$base/$d/$nom.txt")];
+            }
+        }
+        if ($medias !== []) {
+            $id = 'sons-' . trim(strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '-', $titre)), '-');
+            $groupes[$id] = ['id' => $id, 'date' => '9999-12-31', 'sujet' => $titre, 'medias' => $medias,
+                'texte' => $lire("$base/$d/texte.txt"), 'dossier' => "$base/$d"];
+        }
+    }
+    return $groupes;
+}
+
+/** Le calendrier, précédé des sons sous le numéro 0. */
+function lire_tout(): array
+{
+    $sons = lire_sons();
+    return ($sons !== [] ? [SONS => ['n' => SONS, 'dates' => 'Mélodies et voix', 'theme' => '', 'pubs' => $sons]] : []) + lire_calendrier();
+}
+
 function date_longue(string $iso): string
 {
     $t = new DateTimeImmutable($iso);
@@ -355,13 +392,14 @@ function date_longue(string $iso): string
 function semaine_du_jour(array $semaines): int
 {
     $limite = aujourdhui();
+    unset($semaines[SONS]);
     foreach ($semaines as $s) {
         $dates = array_column($s['pubs'], 'date');
         if ($dates !== [] && max($dates) >= $limite) {
             return $s['n'];
         }
     }
-    return (int) array_key_last($semaines);
+    return (int) (array_key_last($semaines) ?? SONS);
 }
 
 // --- Médias ------------------------------------------------------------------
@@ -761,7 +799,7 @@ function html_medias(array $p): string
     return '<div class="pub-medias' . ($n > 1 ? ' plusieurs" tabindex="0" role="group" aria-label="Images du carrousel' : '') . '">' . $visuels . '</div>' . $liens;
 }
 
-function html_publication(array $p, array $commentaires, int $semaine, bool $gestion): string
+function html_commentaires(array $p, array $commentaires, int $semaine, bool $gestion): string
 {
     $id = $p['id'];
     $liste = '';
@@ -771,14 +809,7 @@ function html_publication(array $p, array $commentaires, int $semaine, bool $ges
             . $d->format('d/m/Y à H:i') . '</time></p><p class="pub-dit">' . e($c['texte']) . '</p></li>';
     }
     $nb = count($commentaires);
-    return '<article class="pub" id="' . $id . '" aria-labelledby="' . $id . '-t">'
-        . '<header><span class="reseau r-' . $p['reseau'] . '">' . e($p['reseau_nom']) . '</span>'
-        . '<h2 id="' . $id . '-t">' . e(date_longue($p['date'])) . '</h2>'
-        . '<p class="muted">' . e($p['format'] . ($p['sujet'] !== '' ? ' : ' . $p['sujet'] : '')) . '</p></header>'
-        . '<div class="pub-corps"><div class="pub-visuel">' . html_medias($p) . '</div><div class="pub-texte">'
-        . ($p['texte'] !== '' ? '<p class="pub-legende">' . e($p['texte']) . '</p><button type="button" class="btn btn-s copier" hidden>Copier le texte</button>'
-            : '<p class="muted">Texte à venir.</p>') . '</div></div>'
-        . '<section class="pub-com" id="' . $id . '-commentaires" aria-label="Commentaires"><h3>'
+    return '<section class="pub-com" id="' . $id . '-commentaires" aria-label="Commentaires"><h3>'
         . ($nb === 0 ? 'Aucun commentaire' : $nb . ' commentaire' . ($nb > 1 ? 's' : '')) . '</h3>'
         . ($liste !== '' ? '<ul>' . $liste . '</ul>' : '')
         . '<form method="post" action="/publications/"><input type="hidden" name="publication" value="' . $id . '">'
@@ -786,10 +817,40 @@ function html_publication(array $p, array $commentaires, int $semaine, bool $ges
         . '<div class="field"><label for="' . $id . '-n">Votre prénom</label><input class="ctl nom" id="' . $id . '-n" name="nom" autocomplete="given-name" maxlength="' . NOM_MAX . '" required></div>'
         . '<div class="field"><label for="' . $id . '-c">Votre commentaire</label><textarea class="ctl" id="' . $id . '-c" name="commentaire" rows="3" maxlength="' . TEXTE_MAX . '" required></textarea></div>'
         . '<button class="btn btn-p" name="action" value="commenter">Envoyer le commentaire</button></form></section>'
-        . ($gestion ? '<details class="pub-retrait"><summary>Retirer cette publication</summary><form method="post" action="/publications/">'
+        . ($gestion ? '<details class="pub-retrait"><summary>' . ($semaine === SONS ? 'Retirer ces sons' : 'Retirer cette publication') . '</summary><form method="post" action="/publications/">'
             . '<input type="hidden" name="publication" value="' . $id . '">' . ($p['date'] < aujourdhui() ? '<input type="hidden" name="passees" value="1">' : '')
-            . '<p>Elle disparaîtra de la page pour tout le monde. Ses fichiers restent sur le serveur.</p>'
-            . '<button class="btn btn-s" name="action" value="retirer">Confirmer le retrait</button></form></details>' : '') . '</article>';
+            . '<p>Plus personne ne pourra y accéder sur cette page. Les fichiers restent sur le serveur.</p>'
+            . '<button class="btn btn-s" name="action" value="retirer">Confirmer le retrait</button></form></details>' : '');
+}
+
+/** Un groupe de sons : chaque extrait avec son titre et ses commandes, puis un seul fil de commentaires. */
+function html_sons(array $p, array $commentaires, bool $gestion): string
+{
+    $id = $p['id'];
+    $l = '';
+    foreach ($p['medias'] as $i => $m) {
+        $url = e('/publications/?media=' . rawurlencode($id) . '&n=' . $i . '&v=' . $m['v']);
+        $l .= '<li><div><h3>' . e($m['titre']) . '</h3>' . ($m['note'] !== '' ? '<p>' . e($m['note']) . '</p>' : '')
+            . '<a class="link" href="' . $url . '&amp;telecharger=1" download aria-label="' . e('Télécharger ' . $m['titre']) . '">Télécharger</a></div>'
+            . ($m['ext'] === 'mp4' ? '<video controls playsinline preload="metadata" src="' . $url . '#t=0.8"' : '<audio controls preload="none" src="' . $url . '"')
+            . ' aria-label="' . e($m['titre']) . '"></' . ($m['ext'] === 'mp4' ? 'video' : 'audio') . '></li>';
+    }
+    return '<article class="pub" id="' . $id . '" aria-labelledby="' . $id . '-t"><header><h2 id="' . $id . '-t">' . e($p['sujet']) . '</h2>'
+        . ($p['texte'] !== '' ? '<p class="muted">' . e($p['texte']) . '</p>' : '') . '</header><ul class="pub-sons">' . $l . '</ul>'
+        . html_commentaires($p, $commentaires, SONS, $gestion) . '</article>';
+}
+
+function html_publication(array $p, array $commentaires, int $semaine, bool $gestion): string
+{
+    $id = $p['id'];
+    return '<article class="pub" id="' . $id . '" aria-labelledby="' . $id . '-t">'
+        . '<header><span class="reseau r-' . $p['reseau'] . '">' . e($p['reseau_nom']) . '</span>'
+        . '<h2 id="' . $id . '-t">' . e(date_longue($p['date'])) . '</h2>'
+        . '<p class="muted">' . e($p['format'] . ($p['sujet'] !== '' ? ' : ' . $p['sujet'] : '')) . '</p></header>'
+        . '<div class="pub-corps"><div class="pub-visuel">' . html_medias($p) . '</div><div class="pub-texte">'
+        . ($p['texte'] !== '' ? '<p class="pub-legende">' . e($p['texte']) . '</p><button type="button" class="btn btn-s copier" hidden>Copier le texte</button>'
+            : '<p class="muted">Texte à venir.</p>') . '</div></div>'
+        . html_commentaires($p, $commentaires, $semaine, $gestion) . '</article>';
 }
 
 function page_semaine(array $semaines, bool $gestion): never
@@ -816,8 +877,16 @@ function page_semaine(array $semaines, bool $gestion): never
             continue;
         }
         $nb = array_sum(array_map(static fn ($id) => count($par_pub[$id] ?? []), array_keys($x['pubs'])));
-        $onglets .= '<a href="' . e(adresse($x['n'], $passees)) . '"' . ($x['n'] === $n ? ' aria-current="page"' : '') . '><b>Semaine ' . $x['n'] . '</b><small>'
+        $onglets .= '<a href="' . e(adresse($x['n'], $passees)) . '"' . ($x['n'] === $n ? ' aria-current="page"' : '') . '><b>' . ($x['n'] === SONS ? 'Sons à choisir' : 'Semaine ' . $x['n']) . '</b><small>'
             . e($x['dates']) . '</small>' . ($nb > 0 ? '<small class="nb">' . $nb . ' commentaire' . ($nb > 1 ? 's' : '') . '</small>' : '') . '</a>';
+    }
+    if ($n === SONS) {
+        $h = '<section class="pub-page"><div class="w"><div class="pub-titre"><h1>Sons à choisir</h1></div>'
+            . '<p class="muted">Écoutez, puis indiquez votre préférence en commentaire sous chaque série.</p><nav class="pub-semaines" aria-label="Semaines et sons">' . $onglets . '</nav>';
+        foreach ($s['pubs'] as $p) {
+            $h .= html_sons($p, $par_pub[$p['id']] ?? [], $gestion);
+        }
+        page('Sons à choisir', $h . '</div></section>', true);
     }
     $pubs = $passees ? $s['pubs'] : $a_venir($s);
     $total_passees = array_sum(array_map(static fn ($x) => count($x['pubs']) - count($a_venir($x)), $semaines));
@@ -863,13 +932,13 @@ if ($methode === 'POST') {
         page_connexion('Votre session a expiré. Reconnectez-vous, puis renvoyez votre commentaire.');
     }
     if ($action === 'commenter') {
-        commenter(lire_calendrier());
+        commenter(lire_tout());
     }
     if ($gestion && $action === 'ajouter') {
         ajouter(lire_calendrier());
     }
     if ($gestion && $action === 'retirer') {
-        retirer(lire_calendrier());
+        retirer(lire_tout());
     }
     erreur($action === 'ajouter' || $action === 'retirer' ? 403 : 400, 'Demande refusée.');
 }
@@ -883,9 +952,9 @@ if ($role === null) {
     page_connexion();
 }
 if (isset($_GET['archive'])) {
-    envoyer_archive(lire_calendrier());
+    envoyer_archive(lire_tout());
 }
 if (isset($_GET['ajouter'])) {
     $role === 'gestion' ? page_ajout() : erreur(403, 'L\'ajout demande le mot de passe de gestion.');
 }
-isset($_GET['media']) ? envoyer_media(lire_calendrier()) : page_semaine(lire_calendrier(), $role === 'gestion');
+isset($_GET['media']) ? envoyer_media(lire_tout()) : page_semaine(lire_tout(), $role === 'gestion');

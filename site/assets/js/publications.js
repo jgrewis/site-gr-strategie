@@ -1,4 +1,4 @@
-/* Page privée /publications/ : copie du texte et prénom retenu. La page fonctionne sans ce script. */
+/* Page privée /publications/ : copie du texte, prénom retenu, un seul son à la fois. La page fonctionne sans ce script. */
 (() => {
   'use strict';
   document.querySelectorAll('.copier').forEach((b) => {
@@ -23,6 +23,9 @@
     if (connu) noms.forEach((n) => { n.value = connu; });
     noms.forEach((n) => n.form.addEventListener('submit', () => localStorage.setItem(CLE, n.value.trim())));
   } catch { /* stockage indisponible : le prénom se retape */ }
+
+  const extraits = document.querySelectorAll('.pub-sons audio, .pub-sons video');
+  extraits.forEach((l) => l.addEventListener('play', () => extraits.forEach((a) => { if (a !== l) a.pause(); })));
 
   const ajout = document.querySelector('.pub-ajout form');
   if (ajout) ajout.addEventListener('submit', () => { ajout.querySelector('.btn-p').textContent = 'Envoi en cours…'; });
