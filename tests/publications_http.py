@@ -1,6 +1,6 @@
 """Tests HTTP de /publications/ sur le serveur intégré de PHP, avec un calendrier fictif.
 Usage : python3 -I tests/publications_http.py (PHP requis). Aucun contenu réel."""
-import http.client, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time, unicodedata
+import http.client, io, json, os, pathlib, re, shutil, socket, subprocess, sys, tempfile, time, unicodedata, zipfile
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 
@@ -104,6 +104,13 @@ try:
     u = "/publications/?media=2027-03-01-instagram-reel&n=0"
     r = req(u, cookie=ck)
     ok("vidéo entière", r[0] == 200 and r[2] == VIDEO and r[1]["content-type"] == "video/mp4")
+    r = req(u + "&telecharger=1", cookie=ck)
+    ok("vidéo téléchargée sous un nom clair", r[2] == VIDEO and r[1].get("content-disposition") == 'attachment; filename="2027-03-01-instagram-reel.mp4"', r[1])
+    ok("image de carrousel numérotée", 'carrousel-3.jpg"' in req("/publications/?media=2027-03-02-linkedin-carrousel&n=3&telecharger=1", cookie=ck)[1].get("content-disposition", ""))
+    r = req("/publications/?archive=2027-03-02-linkedin-carrousel", cookie=ck)
+    z = zipfile.ZipFile(io.BytesIO(r[2])) if r[0] == 200 else None
+    ok("tout télécharger : images, PDF et texte", z and sorted(z.namelist()) == sorted(f"2027-03-02-linkedin-carrousel{x}" for x in ("-1.jpg", "-2.jpg", "-3.jpg", ".pdf", ".txt")) and z.read("2027-03-02-linkedin-carrousel-3.jpg") == b"img10", r[:2])
+    ok("archive refusée sans connexion ou inconnue", req("/publications/?archive=2027-03-02-linkedin-carrousel")[0] == 403 and req("/publications/?archive[]=x", cookie=ck)[0] == 404)
     r = req(u, cookie=ck, Range="bytes=0-1")
     ok("vidéo partielle (Safari)", r[0] == 206 and r[2] == VIDEO[:2] and r[1]["content-range"] == f"bytes 0-1/{len(VIDEO)}", r[:2])
     ok("fin de vidéo", req(u, cookie=ck, Range="bytes=-5")[2] == VIDEO[-5:] and req(u, cookie=ck, Range="bytes=10000-")[2] == VIDEO[10000:])

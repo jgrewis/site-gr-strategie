@@ -22,7 +22,7 @@ const NOM_MAX        = 60;
 const TEXTE_MAX      = 2000;
 const COMMENTAIRES_MAX = 5000;
 const MAX_CORPS      = 32768;
-const VERSION        = '20261230';
+const VERSION        = '20261230b';
 const TYPES = [
     'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'png' => 'image/png', 'webp' => 'image/webp',
     'mp4' => 'video/mp4', 'pdf' => 'application/pdf',
@@ -360,8 +360,8 @@ function envoyer_media(array $semaines): never
     }
     header('Content-Type: ' . TYPES[$m['ext']]);
     header('Content-Length: ' . ($fin - $debut + 1));
-    if ($m['ext'] === 'pdf') {
-        header('Content-Disposition: attachment; filename="' . $id . '.pdf"');
+    if ($m['ext'] === 'pdf' || isset($_GET['telecharger'])) {
+        header('Content-Disposition: attachment; filename="' . nom_fichier($s['pubs'][$id], (int) $n) . '"');
     }
     while (ob_get_level() > 0) {
         ob_end_clean();
@@ -375,6 +375,53 @@ function envoyer_media(array $semaines): never
         echo $bloc;
         flush();
     }
+    exit;
+}
+
+/** Nom proposé au téléchargement : date, réseau, format, et numéro s'il y a plusieurs fichiers de ce type. */
+function nom_fichier(array $p, int $n): string
+{
+    $ext = $p['medias'][$n]['ext'];
+    $memes = array_keys(array_filter($p['medias'], static fn ($m) => $m['ext'] === $ext));
+    return $p['id'] . (count($memes) > 1 ? '-' . (array_search($n, $memes, true) + 1) : '') . '.' . $ext;
+}
+
+/** Tous les fichiers d'une publication et son texte, dans une seule archive. */
+function envoyer_archive(array $semaines): never
+{
+    $id = is_string($_GET['archive']) ? $_GET['archive'] : '';
+    foreach ($semaines as $s) {
+        if (($p = $s['pubs'][$id] ?? null) !== null) {
+            break;
+        }
+    }
+    if (empty($p['medias']) || !class_exists('ZipArchive')) {
+        erreur(404, 'Fichier introuvable.');
+    }
+    $tmp = (string) tempnam(sys_get_temp_dir(), 'gr-pub');
+    register_shutdown_function(static fn () => @unlink($tmp));
+    $zip = new ZipArchive();
+    $ok = $zip->open($tmp, ZipArchive::OVERWRITE) === true;
+    foreach ($p['medias'] as $n => $m) {
+        $nom = nom_fichier($p, $n);
+        $ok = $ok && $zip->addFile($m['chemin'], $nom) && $zip->setCompressionName($nom, ZipArchive::CM_STORE);
+    }
+    if ($p['texte'] !== '') {
+        $ok = $ok && $zip->addFromString($id . '.txt', $p['texte'] . "\n");
+    }
+    if (!$ok || !$zip->close()) {
+        error_log('gr-publications : archive impossible');
+        erreur(500, 'Téléchargement impossible pour le moment.');
+    }
+    clearstatcache();
+    header('Content-Type: application/zip');
+    header('Content-Length: ' . filesize($tmp));
+    header('Content-Disposition: attachment; filename="' . $id . '.zip"');
+    header('Cache-Control: private, no-store');
+    while (ob_get_level() > 0) {
+        ob_end_clean();
+    }
+    readfile($tmp);
     exit;
 }
 
@@ -470,17 +517,25 @@ function html_medias(array $p): string
 {
     $visuels = $liens = '';
     $n = 0;
+    $total = count(array_filter($p['medias'], static fn ($m) => $m['ext'] !== 'pdf'));
     foreach ($p['medias'] as $i => $m) {
         $url = e('/publications/?media=' . rawurlencode($p['id']) . '&n=' . $i . '&v=' . $m['v']);
         if ($m['ext'] === 'pdf') {
-            $liens .= '<a class="link" href="' . $url . '">Télécharger le PDF</a>';
-            continue;
+            $libelle = 'le PDF';
+        } else {
+            $n++;
+            $video = $m['ext'] === 'mp4';
+            $libelle = ($video ? 'la vidéo' : "l'image") . ($total > 1 ? ' ' . $n : '');
+            $visuels .= $video
+                ? '<video controls playsinline preload="metadata" src="' . $url . '#t=2"></video>'
+                : '<a href="' . $url . '" target="_blank" rel="noopener"><img loading="lazy" src="' . $url . '" alt="' . e($p['sujet'] . ', image ' . $n) . '"></a>';
         }
-        $n++;
-        $visuels .= $m['ext'] === 'mp4'
-            ? '<video controls playsinline preload="metadata" src="' . $url . '#t=2"></video>'
-            : '<a href="' . $url . '" target="_blank" rel="noopener"><img loading="lazy" src="' . $url . '" alt="' . e($p['sujet'] . ', image ' . $n) . '"></a>';
+        $liens .= '<li><a class="link" href="' . $url . '&amp;telecharger=1" download>Télécharger ' . e($libelle) . '</a></li>';
     }
+    if (count($p['medias']) > 1 && class_exists('ZipArchive')) {
+        $liens = '<li><a class="link" href="' . e('/publications/?archive=' . rawurlencode($p['id'])) . '" download>Tout télécharger (images et texte)</a></li>' . $liens;
+    }
+    $liens = $liens !== '' ? '<ul class="pub-fichiers">' . $liens . '</ul>' : '';
     if ($visuels === '') {
         $visuels = '<p class="pub-attente"><b>' . (strcasecmp($p['format'], 'reel') === 0 ? 'Vidéo' : 'Visuel') . ' en création</b></p>';
     }
@@ -572,7 +627,10 @@ if ($methode !== 'GET' && $methode !== 'HEAD') {
     erreur(405, 'Méthode non autorisée.');
 }
 if (!connecte($config)) {
-    http_response_code(isset($_GET['media']) ? 403 : 200);
+    http_response_code(isset($_GET['media']) || isset($_GET['archive']) ? 403 : 200);
     page_connexion();
+}
+if (isset($_GET['archive'])) {
+    envoyer_archive(lire_calendrier());
 }
 isset($_GET['media']) ? envoyer_media(lire_calendrier()) : page_semaine(lire_calendrier());
